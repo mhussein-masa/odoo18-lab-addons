@@ -1,0 +1,57 @@
+name: build-test-push
+
+on:
+  push:
+    branches: ["18.0", "staging-18.0"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write          # lets the job push to ghcr.io
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:              # a throw-away PostgreSQL for the test
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: odoo, POSTGRES_PASSWORD: odoo, POSTGRES_DB: postgres }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U odoo" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set image tag
+        run: echo "TAG=${GITHUB_REF_NAME}-${GITHUB_SHA::8}" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: docker build -t "$IMAGE:$TAG" .
+
+      - name: Test - install every module on an empty database
+        run: |
+          MODS=$(for d in */; do [ -f "$d/__manifest__.py" ] && echo "${d%/}"; done | paste -sd, -)
+          echo "Modules: $MODS"
+          docker run --rm --network host -e HOST=127.0.0.1 -e USER=odoo -e PASSWORD=odoo \
+            "$IMAGE:$TAG" odoo -d citest -i "$MODS" --without-demo=all --stop-after-init 2>&1 | tee test.log
+          if grep -E " (ERROR|CRITICAL) " test.log; then
+            echo "::error::Errors while installing the modules - image NOT pushed"; exit 1
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker tag "$IMAGE:$TAG" "$IMAGE:${GITHUB_REF_NAME}-latest"
+          docker push "$IMAGE:${GITHUB_REF_NAME}-latest"
+          echo "### Pushed \`$IMAGE:$TAG\`" >> "$GITHUB_STEP_SUMMARY"
