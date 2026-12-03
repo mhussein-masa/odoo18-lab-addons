@@ -4,4 +4,4 @@ from odoo import fields, models
 class ResPartner(models.Model):
     _inherit = 'res.partner'
 
-    x_employee_code = fields.Char('Employee code')
+    x_employee_code = fields.Char('Staff ID')
